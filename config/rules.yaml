@@ -1,0 +1,84 @@
+# Each rule set is a list of entry rules, evaluated in order.
+#   type:     the name a rule was registered under (see src/rule/builtin, src/main.rs)
+#   when:     optional conditions; if one is false the rule is skipped
+#   params:   passed to the rule's constructor
+#   branches: rule value -> sub-rules to run next. A value that is not
+#             listed is a final result and is returned in `results`.
+# Sub-rules can have branches of their own, to any depth (no cycles).
+#
+# timeout_ms: an evaluation that takes longer is stopped and answered with 504.
+# Rule sets without timeout_ms use default_timeout_ms (30000 if not set).
+
+default_timeout_ms: 30000
+
+rule_sets:
+  loan_approval:
+    description: Decide a loan application
+    timeout_ms: 5000
+    entry: [eligibility, credit_grade]
+    rules:
+      # true -> final result; false -> explain why
+      eligibility:
+        type: match
+        params:
+          all:
+            - { field: applicant.age, op: gte, value: 18 }
+            - { field: applicant.country, op: in, value: [HK, SG] }
+        branches:
+          false: [ineligible_reason]
+
+      ineligible_reason:
+        type: constant
+        params: { value: not_eligible }
+
+      # A and B lead to sub-rules; C is a final result
+      credit_grade:
+        type: range
+        params:
+          field: applicant.credit_score
+          bands:
+            - { min: 750, value: A }
+            - { min: 650, max: 750, value: B }
+            - { max: 650, value: C }
+        branches:
+          A: [max_amount_a]
+          B: [income_check, max_amount_b]
+
+      max_amount_a:
+        type: constant
+        params: { value: 500000 }
+
+      # Only for employed applicants; low income leads one level deeper
+      income_check:
+        type: compare
+        when:
+          - { field: applicant.employed, op: eq, value: true }
+        params:
+          field: applicant.monthly_income
+          op: gte
+          value: 20000
+          then: income_ok
+          else: income_low
+        branches:
+          income_low: [require_guarantor]
+
+      require_guarantor:
+        type: constant
+        params: { value: true }
+
+      max_amount_b:
+        type: lookup
+        params:
+          field: loan_type
+          table: { personal: 100000, mortgage: 300000 }
+          default: 50000
+
+  # A single rule with no sub-rules.
+  shipping_fee:
+    entry: [fee]
+    rules:
+      fee:
+        type: lookup
+        params:
+          field: region
+          table: { local: 0, asia: 80, other: 200 }
